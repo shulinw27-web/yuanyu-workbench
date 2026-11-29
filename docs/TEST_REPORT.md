@@ -1,5 +1,13 @@
 # 测试与回归报告
 
+## 2026-11-30 M12 桌面宠物优先交互
+
+范围：交互外壳改为桌面宠物（W44–W46），受控执行内核零改动。新增 `src/pet/reducer.mjs`（快照 → 心情 / 台词 / 动作 / 签名，纯函数）、`src/pet/channel.mjs`（`pet:invoke` 白名单与字段重建）、`src/pet/desktop.mjs`（透明置顶无边框窗、独立 preload、托盘、点击穿透）、`src/core/trusted-windows.mjs`（IPC 可信窗口表）；`src/main.mjs` 启动只显示宠物窗，原主界面改为按需召唤的详情面板，宠物窗关闭才退出。
+
+命令与结果（Node v24.14.1 / Windows）：`npm test` **255/255 通过、无跳过**（新增 9 项：归约六项、通道两项、可信窗口表一项，含畸形输入不抛错、恶意动作名、盘符大小写与子框架拒绝）；`npm run test:desktop` **9/9 阶段通过**，新增 `pet-smoke`（独立数据目录）：真实透明置顶窗加载 → 气泡空闲 → 宠物窗无 `window.workbench`、`window.pet` 仅 `invoke/hit/onUpdate` → `site.register` 被拒 `PET_ACTION_DENIED` → 真实站点缺同意被拒 `PAGE_CONTENT_CONSENT_REQUIRED` 且不留任务 → 白名单动作触达控制器并返回其错误码 → 表单站点名单与两项同意随执行方式联动 → 空提交提示 → `panel.open` 召唤详情面板，面板经可信窗口表仍可用全量通道 → 面板关闭后从表内注销 → 同签名不重复开口、busy 转思考；`npm run check` 通过。全部合成数据，未连接外部站点、未调用真实模型。
+
+说明：本轮验证在包含另一批未提交在途改动（项目级记忆范围，11-30 02:39 起）的工作区上完成，该批改动未纳入本次提交。边界：形象为 SVG 占位；全屏应用自动隐藏、Live2D、素材替换未做；真实站点上“宠物下任务 → 执行 → 气泡核对”的完整链路未以真实模型验证（本轮只验通道校验、窗口与面板召唤，执行链路由既有 agent 冒烟覆盖）。
+
 ## 2026-11-26 M8 产物按当前项目归档（本机部分）
 
 范围：补齐唯一清单 M8 边界（PLAN.md 第 164 行）“任务产物固定输出目录、按项目归档产物”缺口。`src/controller.mjs` 在 `execute()` 读取当前项目 `currentId` 并把可选 `projectId` 固化进 run 记录，产物写入 `outputs/<company>/<user>/<projectId>/`（无项目走 `unassigned/`）；`src/core/workspace.mjs` 的 `beginRun` / `runView` / `validateState` 接受并校验 `projectId`，旧 run 无该字段仍兼容。归档始终在 `dataDir` 内，不写入项目 root 文件夹；产物校验与打开仍以输出根为 base，`within` 与相对路径判定天然覆盖子目录，越界/符号链接/跨用户边界不变。

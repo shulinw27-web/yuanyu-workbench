@@ -163,3 +163,14 @@ UI负责界面文件 src/ui/*；不直接访问Node和文件系统。凭据表�
 - 执行边界不变：`src/browser/interactive.mjs` 中未命中 `readOnlyActions` 的按钮返回 `WRITE_CONFIRM_REQUIRED`；命中后还须 `form.method==='get'`、表单 action 或链接 href 在同源/路径/查询白名单内、target 为空或 `_self`、链接无 `download`，且 `search`/`filter` 必须挂在表单上。凭据控件、POST 业务提交、外域和敏感查询参数继续拒绝；UI 填写的选择器只是本机配置字符串，不执行页面脚本。
 - UI：`site-dialog` 的“允许的查询参数”（`路径: 参数1,参数2`）与“只读按钮规则”（`CSS选择器 | read/search/filter`）每行一条，编辑时回填，保存时解析进 payload；列表显示规则条数并可在编辑中撤销。真实控件选择器与页面适配仍需用户提供目标站点后验收。
 
+
+## 桌面宠物优先交互（M12，2026-11-30）
+
+- 窗口：`src/pet/desktop.mjs` 创建透明、无边框、置顶（floating 层级）、不可缩放、不进任务栏的宠物窗，预加载 `src/preload-pet.cjs`；`sandbox:true` / `contextIsolation:true` / `nodeIntegration:false`，页面 CSP 与主界面一致（`connect-src 'none'`）。宠物窗是唯一常驻入口，关闭即退出；原主界面为按需创建的详情面板，关闭后从 IPC 可信窗口表注销。
+- 宠物桥 `window.pet` 仅三项：`invoke(action,payload)`、`hit(boolean)`、`onUpdate(callback)`；宠物窗不暴露 `window.workbench`。
+- 可信窗口表 `src/core/trusted-windows.mjs`：每个窗口登记自身 webContents 与本机页面地址，IPC 只接受表内窗口的主框架（`isSameFileUrl` 允许 Windows 盘符大小写差异）；登记不等于授权，各通道仍按自身白名单裁决。
+- `pet:invoke` 白名单：`agent.start{goal,siteIds,mode,consent}`、`agent.cancel{id}`、`agent.resume{id,consent}`、`agent.confirmResult{id,confirmed,expectedAttempt}`、`panel.open`；其余一律 `PET_ACTION_DENIED` 且不触达控制器。主进程按字段白名单重建请求，`budgetOptions` / `attachments` / `enableReflection` 等多余字段丢弃。
+- 同意：`compatible_browser` 的开始与继续必须显式给出 `consent.taskText===true` 且 `consent.pageContent===true`，否则 `PAGE_CONTENT_CONSENT_REQUIRED`，主进程不补默认值；`mock_browser` 开始沿用原语义返回固定同意。
+- 状态下发 `pet:update{pet,sites}`：`pet` 为归约结果（`mood` 取 idle/think/work/ask/done/oops、`line`、`signature`、`actions`，可选 `review{taskId,attempt}` / `cancelId`），`sites` 仅 `{id,label}`；全量快照、凭据、运行记录不出宠物窗。优先级：等待处理 > 执行中 > 启动规划 > 没走通 > 已完成 > 空闲。
+- 交互约定：同一签名不重复开口（只在关键节点说话），空闲台词 6 秒后自动收起；“核对通过 / 有问题”即 `agent.confirmResult` 的 `confirmed:true/false`；`details` 只召唤面板，证据不在宠物窗展示；传统月报由面板启动与取消，宠物只旁观。
+- 内核契约不变：工具表、审批、预算、验证器、运行记录零改动。
