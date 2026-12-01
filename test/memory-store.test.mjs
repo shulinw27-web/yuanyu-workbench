@@ -118,3 +118,42 @@ test('仓库路径、父目录链接和超大状态拒绝，链接外目标不�
   const outside=await mkdtemp(join(tmpdir(),'yuanyu-memory-link-'));t.after(()=>rm(outside,{recursive:true,force:true}));const link=join(f.dataDir,'redirect');await symlink(outside,link,process.platform==='win32'?'junction':'dir');await assert.rejects(f.make(alice,{dataDir:join(link,'new')}).save(input()),/MEMORY_UNSAFE_PATH/);await assert.rejects(access(join(outside,'new')));
   await f.store.save(input());await writeFile(f.path(alice),' '.repeat(5_000_001));await assert.rejects(f.store.snapshot(),/MEMORY_UNSAFE_PATH/);
 });
+
+test('项目级记忆按项目隔离且兼容无projectId旧密文，派生不得扩大到全局或跨项目',async t=>{
+  const f=await fixture(t);
+  const globalPref=await f.store.save(input({title:'通用导出偏好',content:'采购资料默认使用CSV'}));
+  assert.equal(globalPref.projectId,null);
+  const projectA=await f.store.save(input({title:'项目A导出偏好',content:'采购资料附加项目A编号',projectId:'project-alpha-0001'}));
+  assert.equal(projectA.projectId,'project-alpha-0001');
+  const projectB=await f.store.save(input({title:'项目B导出偏好',content:'采购资料附加项目B编号',projectId:'project-beta-0002'}));
+
+  // 无项目与不同项目只能召回全局记忆，精确选择项目专属记忆时拒绝
+  const none=await f.store.retrieve({query:'采购资料'});
+  assert.deepEqual(none.entries.map(e=>e.id),[globalPref.id]);
+  await assert.rejects(f.store.retrieve({query:'采购资料',ids:[projectA.id]}),/MEMORY_SELECTION_INVALID/);
+  const onlyB=await f.store.retrieve({query:'采购资料',projectId:'project-beta-0002'});
+  assert.equal(onlyB.entries[0].id,projectB.id);
+  assert.ok(onlyB.entries.some(e=>e.id===globalPref.id));
+  assert.ok(!onlyB.entries.some(e=>e.id===projectA.id));
+  await assert.rejects(f.store.retrieve({query:'采购资料',projectId:'project-beta-0002',ids:[projectA.id]}),/MEMORY_SELECTION_INVALID/);
+
+  // 同项目优先，派生记忆不能扩大范围到全局或跨项目，但全局记忆可收窄派生到单项目
+  const onlyA=await f.store.retrieve({query:'采购资料',projectId:'project-alpha-0001'});
+  assert.equal(onlyA.entries[0].id,projectA.id);
+  await assert.rejects(f.store.save(input({kind:'lesson',title:'扩大为全局',derivedFromIds:[projectA.id]})),/MEMORY_SOURCE_SCOPE/);
+  await assert.rejects(f.store.save(input({kind:'lesson',title:'跨项目派生',derivedFromIds:[projectA.id],projectId:'project-beta-0002'})),/MEMORY_SOURCE_SCOPE/);
+  const narrowed=await f.store.save(input({kind:'lesson',title:'全局收窄到项目A',derivedFromIds:[globalPref.id],projectId:'project-alpha-0001'}));
+  assert.equal(narrowed.projectId,'project-alpha-0001');
+
+  // 兼容不含 projectId 字段的历史密文
+  const saved=JSON.parse(await readFile(f.path(alice),'utf8'));
+  const legacyCipher=await f.cryptoAdapter.encrypt(JSON.stringify({
+    schemaVersion:1,companyId:alice.companyId,userId:alice.userId,id:'legacy-entry-001',revision:1,
+    kind:'preference',title:'旧版记忆',content:'采购资料保留两位小数',siteBindings:[],source:{type:'user_message'},
+    derivedFromIds:[],status:'active',createdAt:'2026-11-01T00:00:00.000Z',updatedAt:'2026-11-01T00:00:00.000Z',verifiedAt:'2026-11-01T00:00:00.000Z',expiresAt:null
+  }));
+  saved.records.push({id:'legacy-entry-001',revision:1,cipher:legacyCipher,history:[]});
+  await writeFile(f.path(alice),JSON.stringify(saved));
+  const legacyView=(await f.store.snapshot()).entries.find(e=>e.id==='legacy-entry-001');
+  assert.equal(legacyView.projectId,null);
+});

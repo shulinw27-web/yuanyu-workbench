@@ -123,16 +123,25 @@ export async function runDesktopSmoke({BrowserWindow,cryptoAdapter,systems,dataD
     await until(`!document.querySelector('[data-view="company"]') && !document.querySelector('#view-company') && !document.querySelector('#product-entry') && !document.querySelector('#model-source-settings') && !document.querySelector('#product-account-settings')`);
     await uiController.invoke('workflow.publish',{id:(await uiController.snapshot()).workflows.find(w=>w.name==='界面回归月报').id});
     assert.ok((await uiController.snapshot()).shared.some(p=>p.template.name==='界面回归月报'),'受控IPC层Mock发布仍可用');
-    // 项目：界面创建空项目（真实建目录并设为当前）→ 删除记录只移除登记、不删用户文件夹。
+    // 项目：界面创建空项目（真实建目录并设为当前）→ 保存项目级记忆 → 删除记录只移除登记、不删用户文件夹且记忆不崩溃。
     const projectRoot=join(tmpdir(),`yuanyu-ui-project-${Date.now()}`);
     await runUi(`document.querySelector('[data-view="projects"]').click()`);
     await runUi(`document.querySelector('#project-create-name').value='界面回归项目';document.querySelector('#project-create-root').value=${JSON.stringify(projectRoot)};document.querySelector('#project-create-form').requestSubmit();`);
     await until(`[...document.querySelectorAll('#project-list article')].some(c=>c.textContent.includes('界面回归项目') && c.textContent.includes('当前项目') && c.textContent.includes('新建空目录'))`);
-    assert.ok((await uiController.snapshot()).projects.projects.some(p=>p.name==='界面回归项目'&&p.origin==='empty'));
+    const createdProject=(await uiController.snapshot()).projects.projects.find(p=>p.name==='界面回归项目'&&p.origin==='empty');
+    assert.ok(createdProject);
+    await runUi(`document.querySelector('[data-view="memory"]').click()`);
+    await until(`[...document.querySelectorAll('#memory-project option')].some(o=>o.value===${JSON.stringify(createdProject.id)})`);
+    await runUi(`document.querySelector('#memory-title-input').value='项目记忆回归';document.querySelector('#memory-content').value='本项目输出保留整数分';document.querySelector('#memory-project').value=${JSON.stringify(createdProject.id)};document.querySelector('#memory-form').requestSubmit();`);
+    await until(`[...document.querySelectorAll('#memory-list article')].some(c=>c.textContent.includes('项目记忆回归') && c.textContent.includes('项目 界面回归项目'))`);
+    assert.equal((await uiController.snapshot()).memory.entries.find(e=>e.title==='项目记忆回归')?.projectId,createdProject.id);
+    await runUi(`document.querySelector('[data-view="projects"]').click()`);
     await runUi(`const card=[...document.querySelectorAll('#project-list article')].find(c=>c.textContent.includes('界面回归项目'));[...card.querySelectorAll('button')].find(b=>b.textContent==='删除记录').click();`);
     await runUi(`document.querySelector('#confirm-action').click();`);
     await until(`![...document.querySelectorAll('#project-list article')].some(c=>c.textContent.includes('界面回归项目'))`);
     assert.ok(!(await uiController.snapshot()).projects.projects.some(p=>p.name==='界面回归项目'));
+    await runUi(`document.querySelector('[data-view="memory"]').click()`);
+    await until(`[...document.querySelectorAll('#memory-list article')].some(c=>c.textContent.includes('项目记忆回归') && c.textContent.includes('已删除项目'))`);
     await readdir(projectRoot);
     await rm(projectRoot,{recursive:true,force:true});
     // 多模态附件：界面添加图片与文本附件（视频被拒绝），chips 可移除。
@@ -199,6 +208,6 @@ export async function runDesktopSmoke({BrowserWindow,cryptoAdapter,systems,dataD
     ui.setSize(1366,768);await new Promise(r=>setTimeout(r,100));assert.ok(await ui.webContents.executeJavaScript(`document.documentElement.scrollWidth<=innerWidth+2`));
     await writeFile(join(root,'output','screenshots','workbench-1366-light.png'),(await ui.webContents.capturePage()).toPNG());
     console.log('PASS UI：真实页面计划确认→执行→文件→保存→IPC发布校验→身份隔离→首页换月复用；隔离preload、1440和1024宽度无水平溢出；截图已保存。');
-    console.log('PASS UI增强：编辑v2→停用v3→启用v4→恢复v5、撤旧发布、站点注册、模型未配置禁用、深浅主题及1920/1366布局；登录注册与公司流程入口已按个人开源版移除；项目创建空目录与删除记录不删文件；多模态附件chips（视频拒绝）回归通过。');
+    console.log('PASS UI增强：编辑v2→停用v3→启用v4→恢复v5、撤旧发布、站点注册、模型未配置禁用、深浅主题及1920/1366布局；登录注册与公司流程入口已按个人开源版移除；项目创建空目录→保存项目级记忆（快照固化 projectId）→删除记录不删文件且记忆标为已删除项目；多模态附件chips（视频拒绝）回归通过。');
   } finally {ipcMain.removeHandler('workbench:invoke');await uiController.close();ui.destroy();}
 }

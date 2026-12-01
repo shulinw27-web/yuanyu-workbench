@@ -42,7 +42,7 @@ export function createMockRequester({task,siteIds}) {
 }
 
 /** One owner's trusted runtime. IPC supplies goals and site IDs, never recipes or page selectors. */
-export function createAgentRuntime({store,getSites,getBrowser,isCurrent,authorize=async()=>true,onUpdate=async()=>{},modelFile,safeError,requesterFactory=createBrowserModelRequester,contextProvider=async()=>({text:''}),onTaskMemory=async()=>{}}) {
+export function createAgentRuntime({store,getSites,getBrowser,isCurrent,authorize=async()=>true,onUpdate=async()=>{},modelFile,safeError,requesterFactory=createBrowserModelRequester,getProjectId=async()=>null,contextProvider=async()=>({text:''}),onTaskMemory=async()=>{}}) {
   let active=null,startup=null,lastSession=null;
   const checkedSites=async(ids,mode)=>{
     if(!['mock_browser','compatible_browser'].includes(mode)||!Array.isArray(ids)||!ids.length||ids.length>3||new Set(ids).size!==ids.length)throw fail('AGENT_CONFIG_INVALID');
@@ -64,13 +64,14 @@ export function createAgentRuntime({store,getSites,getBrowser,isCurrent,authoriz
       const recipe=skill?instantiateSkillRecipe(skill,parameterValues):null;
       if(typeof enableReflection!=='boolean'||!budgetOptions||typeof budgetOptions!=='object'||Array.isArray(budgetOptions)||Object.keys(budgetOptions).some(key=>key!=='maxModelRequests'))throw fail('AGENT_CONFIG_INVALID');
       if(previous&&!previous.budget)throw fail('AGENT_BUDGET_LEGACY');
-      const memory=skill?{text:''}:await contextProvider({goal,siteBindings,consent});
+      const currentProjectId=previous?(previous.projectId??null):await getProjectId();
+      const memory=skill?{text:''}:await contextProvider({goal,siteBindings,consent,projectId:currentProjectId});
       const recipeMonths=[...new Set((recipe??[]).map(step=>step.value).filter(value=>typeof value==='string'&&/^\d{4}-(?:0[1-9]|1[0-2])$/.test(value)))];
       const workingContext=createWorkingContext({goal,siteBindings,memoryText:memory.text??'',memoryRevision:memory.revision??null,parameters:recipeMonths.length===1?{month:recipeMonths[0]}:{}});
       // Configuration/consent validation happens before creating an executable task.
       const requestModel=skill?null:mode==='mock_browser'?createMockRequester({task:goal,siteIds}):await requesterFactory({file:modelFile,consent:accepted});
       if(!isCurrent())throw fail('CANCELLED');
-      const task=previous?await store.resumeTask(previous.id):await store.createTask({goal,siteBindings,mode,budget:createTaskBudget({...budgetOptions,skill:!!skill}),contextSummary:workingContext.checkpoint(),...(suppliedAttachments.length?{attachments:attachmentRecords(suppliedAttachments)}:{}),...(skill?{skillId:skill.id,skillVersion:skill.version,values:parameterValues}:{})});
+      const task=previous?await store.resumeTask(previous.id):await store.createTask({goal,siteBindings,mode,...(currentProjectId?{projectId:currentProjectId}:{}),budget:createTaskBudget({...budgetOptions,skill:!!skill}),contextSummary:workingContext.checkpoint(),...(suppliedAttachments.length?{attachments:attachmentRecords(suppliedAttachments)}:{}),...(skill?{skillId:skill.id,skillVersion:skill.version,values:parameterValues}:{})});
       if(!previous)for(const item of suppliedAttachments)await store.saveAttachment(task.id,attachmentRecords(suppliedAttachments).find(entry=>entry.id===item.id),item.buffer);
       if(pending.cancelled){await store.updateTask(task.id,{status:'cancelled',expectedAttempt:task.attempt});await onUpdate();return {taskId:task.id};}
       const taskAttachments=await Promise.all((task.attachments??[]).map(async record=>({record,buffer:previous?await store.loadAttachment(task.id,record):suppliedAttachments.find(item=>item.id===record.id)?.buffer})));

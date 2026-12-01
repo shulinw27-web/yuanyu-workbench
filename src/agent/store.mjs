@@ -200,13 +200,14 @@ function verification(input){
 function sourceFingerprint(template){return createHash('sha256').update(JSON.stringify({goalTemplate:template.goalTemplate,siteBindings:template.siteBindings,recipe:template.recipe})).digest('hex');}
 function sourceReceipt(input){fields(input,['taskId','fingerprint','completedAt']);identifier(input.taskId);assert(typeof input.fingerprint==='string'&&/^[a-f0-9]{64}$/.test(input.fingerprint));text(input.completedAt,80);return clone(input);}
 function validateTask(task) {
-  fields(task, ['id', 'kind', 'goal', 'mode', 'execution', 'skillId','skillVersion','parameterValues', 'replay', 'budget','verification','contextSummary','reflections', 'status', 'steps', 'message', 'error', 'awaitingSiteId', 'trace', 'siteBindings', 'attachments', 'usage', 'promptVersion', 'compactions', 'createdAt', 'updatedAt', 'finishedAt', 'sessionId', 'attempt']);
+  fields(task, ['id', 'kind', 'goal', 'mode', 'execution', 'skillId','skillVersion','parameterValues', 'replay', 'budget','verification','contextSummary','reflections', 'status', 'steps', 'message', 'error', 'awaitingSiteId', 'trace', 'siteBindings', 'projectId', 'attachments', 'usage', 'promptVersion', 'compactions', 'createdAt', 'updatedAt', 'finishedAt', 'sessionId', 'attempt']);
   identifier(task.id);
   assert(task.kind === 'browser' && STATUSES.has(task.status) && MODES.has(task.mode)
     && Number.isSafeInteger(task.attempt) && task.attempt >= 1, 'AGENT_STORE_INVALID', '浏览器任务类型或状态无效。');
   text(task.goal, 2000);
   if(task.execution!==undefined)assert(task.execution==='demonstration'&&task.skillId===undefined,'AGENT_STORE_INVALID','示范任务执行类型无效。');
   const siteBindings = bindings(task.siteBindings, task.mode);
+  if(task.projectId!==undefined)identifier(task.projectId);
   steps(task.steps);
   trace(task.trace, siteBindings);
   for (const key of ['createdAt', 'updatedAt', 'sessionId']) text(task[key], 80);
@@ -396,12 +397,13 @@ export function createAgentStore({ dataDir, identity: inputIdentity } = {}) {
     listSkills() { return operation((state) => clone(state.skills).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt))); },
     createTask(input) {
       return operation(async (state, save) => {
-        fields(input, ['goal', 'siteBindings', 'mode', 'execution', 'skillId','skillVersion','values','budget','contextSummary','attachments']);
+        fields(input, ['goal', 'siteBindings', 'mode', 'projectId', 'execution', 'skillId','skillVersion','values','budget','contextSummary','attachments']);
         assert(MODES.has(input.mode), 'AGENT_INPUT_INVALID', '浏览器任务运行模式无效。');
         if(input.execution!==undefined)assert(input.execution==='demonstration'&&input.skillId===undefined,'AGENT_INPUT_INVALID','示范任务不能携带工作流引用。');
         const goal = text(input.goal, 2000).trim();
         assert(goal, 'AGENT_INPUT_INVALID', '请说明浏览器任务目标。');
         const siteBindings = bindings(input.siteBindings, input.mode);
+        const projectId=input.projectId!==undefined?identifier(input.projectId):undefined;
         if (input.skillId !== undefined) {
           const skill = skillById(state, input.skillId);
           if(input.skillVersion!==undefined)assert(skill.version===input.skillVersion,'AGENT_SKILL_VERSION_CHANGED','工作流已修订，请重新确认参数后运行。');
@@ -412,6 +414,7 @@ export function createAgentStore({ dataDir, identity: inputIdentity } = {}) {
         const timestamp = now();
         const task = { id: randomUUID(), kind: 'browser', goal, mode: input.mode, siteBindings,
           status: 'running', steps: [], trace: [], attempt: 1, createdAt: timestamp, updatedAt: timestamp, sessionId: root.sessionId };
+        if(projectId!==undefined)task.projectId=projectId;
         if(input.execution!==undefined)task.execution=input.execution;
         if(input.budget!==undefined)task.budget=validateTaskBudget(input.budget);
         if(input.contextSummary!==undefined)task.contextSummary=clone(input.contextSummary);

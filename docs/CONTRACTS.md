@@ -141,6 +141,16 @@ UI负责界面文件 src/ui/*；不直接访问Node和文件系统。凭据表�
 - 安全边界：删除项目只移除登记记录，永不删除用户文件；路径含符号链接、落点在代码仓库内或状态文件被篡改一律拒绝（`PROJECT_UNSAFE_PATH` / `PROJECT_STORE_INVALID`）；界面渲染项目名与路径为纯文本，不执行项目目录内容。`workbench:pickDirectory`为系统目录选择IPC，校验请求来源帧，仅返回所选路径或取消，不读取目录内容。
 - 产物按项目归档：`execute()` 在 `beginRun` 时读取 `snapshot.projects.currentId` 并以 `identifier` 规则校验（仅字母数字与 `_`/`-`），把可选 `projectId` 固化进 run 记录（`runView` 与 state 白名单同步，旧 run 无该字段仍兼容）；产物写入 `outputs/<company>/<user>/<projectId>/`，无当前项目时写入 `outputs/<company>/<user>/unassigned/`。归档目录始终在 `dataDir` 内，**不写入项目 root 文件夹**（项目仍只是目录登记）；`storedArtifact`/`artifactMetadata` 的 `within(outputRoot)` 判定与 `artifact.open`、失败清理的相对路径校验天然覆盖子目录，越界/符号链接/跨用户仍拒绝。身份切换后新身份无此项目归属，run 不带 `projectId`。
 
+### 项目级记忆范围（M8 / W47，2026-12-01）
+
+- 记忆条目新增可选 `projectId`。`memory.save{…,projectId?}`：字符串须为本人已登记项目（否则 `PROJECT_NOT_FOUND`），缺省或 `null` 为全局；历史密文无该字段按全局兼容，读取时视图补 `projectId:null`。
+- 检索范围：`memory.retrieve` / `memory.preview{…,projectId?}` 缺省取当前项目；无当前项目时只召回全局；显式 `null` 只看全局；字符串须为已登记项目。条目可见 = 站点在范围内，且（条目为全局，或条目项目等于检索项目）。同项目条目在词法命中的基础上加 0.1 排序加权，不改变是否可见。
+- 派生约束：`derivedFromIds` 的每条来源都必须落在目标条目的范围内——全局来源可收窄派生到单项目，项目条目不得派生为全局或跨项目（`MEMORY_SOURCE_SCOPE`）。精确选择范围外条目仍为 `MEMORY_SELECTION_INVALID`。
+- 任务：agent 任务记录新增可选 `projectId`，启动时取当前项目，恢复任务沿用原任务的；所选记忆的任务上下文在每次模型请求前校验当前项目未变，变化即 `AGENT_CONTEXT_CHANGED` 停止且不标完成。
+- 候选：摘要 / 经验候选归属原任务的项目；项目已删除或切换身份则不生成。
+- 删除项目只移除登记：关联记忆保留在快照中可管理（界面标“已删除项目”），但不再被检索或外发，需本人手动删除。
+- 界面：记忆表单“所属项目”选择器（默认全局）；计划面板按当前项目检索并提示“仅检索全局及该项目记忆”，项目变化时清空已选记忆。
+
 ## M9 多模态任务附件（2026-11-17）
 
 - 附件仅用于通用浏览器任务（`agent.start` 的 `attachments` 字段）：类型白名单为图片（png/jpg/jpeg/webp/gif/bmp）、PDF、Office（doc/docx/xls/xlsx/ppt/pptx）、文本（txt/md/csv/json/log）与音频（mp3/wav/m4a/ogg）；**视频显式拒绝**（`ATTACHMENT_VIDEO_UNSUPPORTED`）。上限 6 个、单个 3MB、合计 9MB，名称去重，data URL 逐字节核验后才允许落盘或外发。

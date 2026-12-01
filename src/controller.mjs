@@ -24,7 +24,7 @@ const identities = {
   outsider:{companyId:'mock-other',userId:'outsider',displayName:'其他公司 · 测试成员',provider:'mock'}
 };
 const messages = {
-  MEMORY_INPUT_INVALID:'记忆格式或范围无效，请检查内容，不要填写凭据。',MEMORY_CONSENT_REQUIRED:'请逐条选择并确认本次发送给模型的记忆。',MEMORY_SELECTION_CHANGED:'所选记忆已变化、过期或不适用于当前站点，请重新选择。',MEMORY_CRYPTO_UNAVAILABLE:'系统加密不可用，记忆未保存。',MEMORY_VERSION_CONFLICT:'记忆已更新，请刷新后重新操作。',MEMORY_NOT_FOUND:'没有找到这条记忆，请刷新后重试。',MEMORY_DECRYPT_FAILED:'本机记忆无法解密，未展示历史版本。',MEMORY_BINDING_MISMATCH:'记忆与本人身份不匹配，已拒绝展示。',
+  MEMORY_INPUT_INVALID:'记忆格式或范围无效，请检查内容，不要填写凭据。',MEMORY_CONSENT_REQUIRED:'请逐条选择并确认本次发送给模型的记忆。',MEMORY_SELECTION_CHANGED:'所选记忆已变化、过期或不适用于当前站点或项目，请重新选择。',MEMORY_SELECTION_INVALID:'所选记忆已变化、过期或不适用于当前站点或项目，请重新选择。',MEMORY_CRYPTO_UNAVAILABLE:'系统加密不可用，记忆未保存。',MEMORY_VERSION_CONFLICT:'记忆已更新，请刷新后重新操作。',MEMORY_NOT_FOUND:'没有找到这条记忆，请刷新后重试。',MEMORY_DECRYPT_FAILED:'本机记忆无法解密，未展示历史版本。',MEMORY_BINDING_MISMATCH:'记忆与本人身份不匹配，已拒绝展示。',
   AGENT_BUDGET_EXHAUSTED:'本任务预算已用完，请核对结果后创建新任务。',AGENT_BUDGET_LEGACY:'旧任务没有可核对的累计预算，请创建新任务。',AGENT_REVIEW_REQUIRED:'结果需要你核对后才能保存为工作流。',AGENT_CORRECTION_NO_CHANGE:'修正后没有产生可核对的变化，任务已停止；请检查当前页面。',
   DEMONSTRATION_INPUT_INVALID:'示范参数无效，请填写目标并选择一至三个授权站点。',DEMONSTRATION_ACTIVE:'请先完成或取消当前示范。',DEMONSTRATION_NOT_ACTIVE:'这次示范已结束或中断，请从新任务重新开始。',DEMONSTRATION_RESUME_REQUIRED:'请通过示范面板继续；重启后请直接重新示范，原记录保留。',DEMONSTRATION_NOT_PAUSED:'示范当前不在登录接管状态，请重新观察页面。',DEMONSTRATION_CONFIRMATION_REQUIRED:'请先核对当前页面结果，再明确确认完成示范。',DEMONSTRATION_RESULT_UNVERIFIED:'请至少执行一次可记录操作并读取当前结果后，再确认完成。',DEMONSTRATION_RESULT_CHANGED:'当前页面结果已变化，请查看新页面内容并重新核对后完成。',DEMONSTRATION_PAGE_INVALID:'当前页面结构无法安全记录，请重新观察或取消示范。',DEMONSTRATION_TIMEOUT:'示范操作超时，已停止当前记录；请检查站点后重新开始。',STALE_REFERENCE:'页面或控件已变化，请重新观察后再操作。',
   WRITE_INPUT_INVALID:'请选择合成月份并填写不含凭据的核对备注（最多300字）。',WRITE_CONFIRMATION_INVALID:'预览已过期或确认内容不匹配，请重新预览。',WRITE_CONTEXT_CHANGED:'身份或来源已变化，写入已停止。',WRITE_RECEIPT_RECONCILE_REQUIRED:'上次回执尚未确认，请先核对回执，不要重复提交。',CONTACT_UNAVAILABLE:'开发者联系方式尚未配置。',CLIPBOARD_UNAVAILABLE:'无法自动复制，请选中微信号手动复制。',
@@ -66,8 +66,7 @@ export async function createController({dataDir,cryptoAdapter,systems,BrowserWin
   const systemDictionary=sites=>({...systems,...Object.fromEntries(sites.map(site=>[site.id,{id:site.id,label:site.label,origin:site.origin,url:site.origin+site.entryPath}]))});
   const initialize = async () => {
     siteRegistry=createSiteRegistry({dataDir,identity});customSites=await siteRegistry.list();currentSystems=systemDictionary(customSites);workspace = await createWorkspace({dataDir,cryptoAdapter,identity,systems:currentSystems});profiles=createModelProfiles({dataDir,identity,cryptoAdapter});
-    memoryStore=createMemoryStore({dataDir,identity,cryptoAdapter});initializeAgent();
-    projectStore=createProjectStore({dataDir,identity});
+    memoryStore=createMemoryStore({dataDir,identity,cryptoAdapter});projectStore=createProjectStore({dataDir,identity});initializeAgent();
     const owner=identity;demoWrite=createDemoWrite({dataDir,identity:owner,checkContext:async()=>identity===owner&&!switching&&await authorized(owner)});
   };
   // 个人独立版无账号服务：授权恒真，身份隔离由各存储的 identity 断言与切换机制负责。
@@ -83,40 +82,51 @@ export async function createController({dataDir,cryptoAdapter,systems,BrowserWin
   async function profileSelection(store){const list=await store.list();if(list.activeId)return {profiles:store};if(list.revision>1)throw new Error('MODEL_NOT_CONFIGURED');return {};}
   let offerLesson=async()=>{},offerEpisode=async()=>{};
   function initializeAgent(){
-    const owner=identity,memories=memoryStore;agentStore=createAgentStore({dataDir,identity});
+    const owner=identity,memories=memoryStore,projects=projectStore;agentStore=createAgentStore({dataDir,identity});
     // Best-effort, user-confirmed candidates: never block completion or auto-enable long-term memory.
-    offerEpisode=async task=>{
+    const saveMemoryCandidate=async(task,{kind,settingKey,build})=>{
       try{
-        if(identity!==owner||switching||memories!==memoryStore||!await authorized(owner))return;
+        if(identity!==owner||switching||memories!==memoryStore||projects!==projectStore||!await authorized(owner))return;
         if(!task||task.status!=='completed')return;
-        const view=await memories.snapshot();if(!view.available||!view.settings?.rememberEpisodes)return;
-        if(view.entries.some(entry=>entry.kind==='episode'&&entry.source?.id===task.id))return;
-        await memories.save({kind:'episode',title:'本次任务摘要（待确认）',content:`任务已完成；执行模式：${task.mode}；步骤数：${task.steps?.length||0}。业务数据需重新查询。`,siteBindings:task.siteBindings,source:{type:'verified_run',id:task.id},confirmed:false});
+        const view=await memories.snapshot();if(!view.available||!view.settings?.[settingKey])return;
+        if(view.entries.some(entry=>entry.kind===kind&&entry.source?.id===task.id))return;
+        const taskProjectId=task.projectId??null;
+        if(taskProjectId){
+          const projectView=await projects.snapshot();
+          if(identity!==owner||switching||projects!==projectStore||!projectView.projects.some(entry=>entry.id===taskProjectId))return;
+        }
+        const candidate=build(task);if(!candidate)return;
+        await memories.save({kind,...candidate,siteBindings:task.siteBindings,projectId:taskProjectId,source:{type:'verified_run',id:task.id},confirmed:false});
         await notify();
       }catch{return;}
     };
+    offerEpisode=task=>saveMemoryCandidate(task,{kind:'episode',settingKey:'rememberEpisodes',
+      build:t=>({title:'本次任务摘要（待确认）',content:`任务已完成；执行模式：${t.mode}；步骤数：${t.steps?.length||0}。业务数据需重新查询。`})});
     // Best-effort lesson candidate: never blocks completion, never auto-enables or edits a Skill.
-    offerLesson=async task=>{
-      try{
-        if(identity!==owner||switching||memories!==memoryStore||!await authorized(owner))return;
-        if(!task||task.status!=='completed'||!Array.isArray(task.reflections)||!task.reflections.length)return;
-        const view=await memories.snapshot();if(!view.available||!view.settings?.rememberLessons)return;
-        const record=task.reflections.find(entry=>['verified','needs_review'].includes(entry.checkResult));if(!record)return;
-        if(view.entries.some(entry=>entry.kind==='lesson'&&entry.source?.id===task.id))return;
-        await memories.save({kind:'lesson',title:'一次修正经验（待确认）',content:`遇到 ${record.problemCode} 时按限定路径重新观察并复验；复验结果 ${record.checkResult}。这只是一次本机运行的候选，不是通用规则，需你核实后才会启用。`,siteBindings:task.siteBindings,source:{type:'verified_run',id:task.id},confirmed:false});
-        await notify();
-      }catch{return;}
-    };
+    offerLesson=task=>saveMemoryCandidate(task,{kind:'lesson',settingKey:'rememberLessons',
+      build:t=>{
+        if(!Array.isArray(t.reflections)||!t.reflections.length)return null;
+        const record=t.reflections.find(entry=>['verified','needs_review'].includes(entry.checkResult));
+        if(!record)return null;
+        return {title:'一次修正经验（待确认）',content:`遇到 ${record.problemCode} 时按限定路径重新观察并复验；复验结果 ${record.checkResult}。这只是一次本机运行的候选，不是通用规则，需你核实后才会启用。`};
+      }});
     agentRuntime=createAgentRuntime({store:agentStore,getSites:agentSites,getBrowser:()=>getBrowser(owner),isCurrent:()=>identity===owner&&!switching,authorize:()=>authorized(owner),onUpdate:notify,modelFile:modelFile(),safeError,requesterFactory:browserRequester,
-      contextProvider:async({goal,siteBindings,consent})=>{
+      getProjectId:async()=>{
+        if(identity!==owner||switching||projects!==projectStore||!await authorized(owner))return null;
+        return (await projects.snapshot()).currentId??null;
+      },
+      contextProvider:async({goal,siteBindings,consent,projectId})=>{
         const ids=consent?.memoryIds||[];
         if(!Array.isArray(ids)||ids.length>5||new Set(ids).size!==ids.length||ids.some(id=>typeof id!=='string')||ids.length&&consent?.memory!==true)throw new Error('MEMORY_CONSENT_REQUIRED');
         if(!ids.length)return {text:'',revision:0};
-        const selected=await memories.retrieve({query:goal,siteBindings,ids,includeEpisodes:true});
+        const projectView=await projects.snapshot();
+        const activeProjectId=projectView.currentId??null;
+        if((projectId??null)!==activeProjectId)throw new Error('AGENT_CONTEXT_CHANGED');
+        const selected=await memories.retrieve({query:goal,siteBindings,projectId:activeProjectId,ids,includeEpisodes:true});
         if(selected.entries.length!==ids.length)throw new Error('MEMORY_SELECTION_CHANGED');
         const selection=(await profiles.list()).revision;
         return {text:JSON.stringify(selected.entries.map(({id,kind,title,content})=>({id,kind,title,content}))),revision:selected.revision,
-          check:async()=>identity===owner&&!switching&&memories===memoryStore&&await memories.getRevision()===selected.revision&&selection===(await profiles.list()).revision};
+          check:async()=>identity===owner&&!switching&&memories===memoryStore&&projects===projectStore&&await memories.getRevision()===selected.revision&&(await projects.snapshot()).currentId===activeProjectId&&selection===(await profiles.list()).revision};
       },
       onTaskMemory:async info=>{
         if(identity!==owner||switching||memories!==memoryStore||!await authorized(owner))return;
@@ -252,10 +262,17 @@ export async function createController({dataDir,cryptoAdapter,systems,BrowserWin
     switch(action) {
       case 'snapshot':return snapshot();
       case 'memory.save':return changeSites(async()=>{
-        if(Object.keys(payload).some(key=>!['id','kind','title','content','siteIds','expiresAt','expectedRevision'].includes(key)))throw new Error('MEMORY_INPUT_INVALID');
+        if(Object.keys(payload).some(key=>!['id','kind','title','content','siteIds','projectId','expiresAt','expectedRevision'].includes(key)))throw new Error('MEMORY_INPUT_INVALID');
         const ids=payload.siteIds||[];if(!Array.isArray(ids)||ids.length>3||new Set(ids).size!==ids.length)throw new Error('MEMORY_INPUT_INVALID');
+        let projectId=null;
+        if(payload.projectId!==undefined&&payload.projectId!==null&&payload.projectId!==''){
+          if(typeof payload.projectId!=='string')throw new Error('MEMORY_INPUT_INVALID');
+          const projectView=await projectStore.snapshot();
+          if(!projectView.projects.some(entry=>entry.id===payload.projectId))throw new Error('PROJECT_NOT_FOUND');
+          projectId=payload.projectId;
+        }
         const sites=await agentSites(),siteBindings=ids.map(id=>{const s=sites.find(s=>s.id===id);if(!s)throw new Error('AGENT_SITE_SCOPE');return {id:s.id,origin:s.origin,revision:s.revision};});
-        return memoryStore.save({...(payload.id?{id:payload.id,expectedRevision:payload.expectedRevision}:{}),kind:payload.kind,title:payload.title,content:payload.content,siteBindings,...(payload.expiresAt?{expiresAt:payload.expiresAt}:{}),source:{type:'user_message'},confirmed:true});
+        return memoryStore.save({...(payload.id?{id:payload.id,expectedRevision:payload.expectedRevision}:{}),kind:payload.kind,title:payload.title,content:payload.content,siteBindings,projectId,...(payload.expiresAt?{expiresAt:payload.expiresAt}:{}),source:{type:'user_message'},confirmed:true});
       });
       case 'memory.enabled':return changeSites(()=>memoryStore.setEnabled(payload));
       case 'memory.confirm':return changeSites(()=>memoryStore.confirm(payload));
@@ -268,13 +285,21 @@ export async function createController({dataDir,cryptoAdapter,systems,BrowserWin
         if(owner!==identity||memories!==memoryStore||!await authorized(owner))throw new Error('CANCELLED');return result;
       }
       case 'memory.preview':{
-        requireIdle();const owner=identity,memories=memoryStore,sites=await agentSites();
+        requireIdle();const owner=identity,memories=memoryStore,projects=projectStore,sites=await agentSites();
+        if(Object.keys(payload).some(key=>!['query','siteIds','includeEpisodes','projectId'].includes(key)))throw new Error('MEMORY_INPUT_INVALID');
         if(typeof payload.query!=='string'||payload.query.length>2000||!Array.isArray(payload.siteIds)||payload.siteIds.length>3)throw new Error('MEMORY_INPUT_INVALID');
+        const projectView=await projects.snapshot();
+        let projectId=projectView.currentId??null;
+        if(payload.projectId!==undefined){
+          if(payload.projectId===null||payload.projectId==='')projectId=null;
+          else if(typeof payload.projectId==='string'){if(!projectView.projects.some(entry=>entry.id===payload.projectId))throw new Error('PROJECT_NOT_FOUND');projectId=payload.projectId;}
+          else throw new Error('MEMORY_INPUT_INVALID');
+        }
         const siteBindings=payload.siteIds.map(id=>{const s=sites.find(s=>s.id===id);if(!s)throw new Error('AGENT_SITE_SCOPE');return {id:s.id,origin:s.origin,revision:s.revision};});
-        const result=await memories.retrieve({query:payload.query,siteBindings,includeEpisodes:payload.includeEpisodes===true});
+        const result=await memories.retrieve({query:payload.query,siteBindings,projectId,includeEpisodes:payload.includeEpisodes===true});
         const skills=await agentStore.listSkills(),available=new Set(siteBindings.map(s=>JSON.stringify(s)));
         result.recommendedSkills=skills.filter(s=>s.template.siteBindings.every(binding=>available.has(JSON.stringify(binding)))&&[s.name,s.goal].some(t=>t&&payload.query.includes(t.slice(0,6)))).slice(0,3).map(s=>({id:s.id,name:s.name,version:s.version}));
-        if(owner!==identity||memories!==memoryStore||!await authorized(owner))throw new Error('CANCELLED');return result;
+        if(owner!==identity||memories!==memoryStore||projects!==projectStore||!await authorized(owner))throw new Error('CANCELLED');return result;
       }
       case 'project.createEmpty':return changeSites(()=>projectStore.createEmpty(payload));
       case 'project.importFolder':return changeSites(()=>projectStore.importFolder(payload));

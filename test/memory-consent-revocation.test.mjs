@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {randomBytes,createCipheriv,createDecipheriv} from 'node:crypto';
 import {createController} from '../src/controller.mjs';
 import {createMemoryStore} from '../src/memory/store.mjs';
+import {createProjectStore} from '../src/project/store.mjs';
 
 const systems=Object.fromEntries([['procurement',15331],['warehouse',15332]].map(([id,port])=>[id,{id,label:id,origin:`http://127.0.0.1:${port}`,url:`http://127.0.0.1:${port}/`}]));
 const pageText='合成测试采购单已入库';
@@ -107,4 +108,81 @@ test('请求间记忆修订使旧外发上下文失效，任务停止且不标�
   const task=(await f.controller.snapshot()).agentTasks.find(entry=>entry.id===taskId);
   assert.equal(task.status,'failed');
   assert.equal(task.error.code,'AGENT_CONTEXT_CHANGED');
+});
+
+test('项目级记忆端到端：按当前项目过滤预览/外发、候选归属原项目、执行间切项目失效与删项目隔离',async t=>{
+  const rootA=await mkdtemp(join(tmpdir(),'yuanyu-mem-proj-a-'));
+  const rootB=await mkdtemp(join(tmpdir(),'yuanyu-mem-proj-b-'));
+  t.after(async()=>{await rm(rootA,{recursive:true,force:true});await rm(rootB,{recursive:true,force:true});});
+
+  const f=await prepared(t);
+  const projA=await f.controller.invoke('project.importFolder',{root:rootA,name:'项目甲'});
+  const projB=await f.controller.invoke('project.importFolder',{root:rootB,name:'项目乙'});
+  await f.controller.invoke('project.setCurrent',{id:projA.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+
+  // 保存不存在的 projectId 拒绝
+  await assert.rejects(f.controller.invoke('memory.save',{...preference,title:'伪造项目',projectId:'missing-project-0001'}),/PROJECT_NOT_FOUND/);
+  const memA=await f.controller.invoke('memory.save',{kind:'preference',title:'项目甲格式',content:'项目甲导出加汇总页',siteIds:[],projectId:projA.id});
+  assert.equal(memA.projectId,projA.id);
+
+  // 开启摘要留存，在项目甲下先跑通一次，验证外发与候选归属
+  const memRev=(await f.controller.snapshot()).memory.revision;
+  await f.controller.invoke('memory.settings',{rememberEpisodes:true,expectedRevision:memRev});
+  const previewA=await f.controller.invoke('memory.preview',{query:'导出',siteIds:[f.site.id],includeEpisodes:true});
+  assert.ok(previewA.entries.some(e=>e.id===memA.id));
+  assert.ok(previewA.entries.some(e=>e.id===f.entry.id));
+
+  // 切换到项目乙：预览与启动任务均不得包含或外发项目甲记忆
+  await f.controller.invoke('project.setCurrent',{id:projB.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+  const previewB=await f.controller.invoke('memory.preview',{query:'导出',siteIds:[f.site.id],includeEpisodes:true});
+  assert.ok(!previewB.entries.some(e=>e.id===memA.id));
+  assert.ok(previewB.entries.some(e=>e.id===f.entry.id));
+  const reqCountBefore=f.requests.length;
+  await assert.rejects(start(f,{taskText:true,pageContent:true,memory:true,memoryIds:[memA.id]}),/MEMORY_SELECTION_INVALID|MEMORY_SELECTION_CHANGED/);
+  assert.equal(f.requests.length,reqCountBefore);
+
+  // 切回项目甲运行并确认结果，即便在确认前切回项目乙，生成的摘要候选仍归属原任务的项目甲
+  await f.controller.invoke('project.setCurrent',{id:projA.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+  const okRun=await start(f,{taskText:true,pageContent:true,memory:true,memoryIds:[memA.id]});
+  await f.controller.waitForIdle();
+  const okTask=(await f.controller.snapshot()).agentTasks.find(entry=>entry.id===okRun.taskId);
+  assert.equal(okTask.status,'awaiting_review',JSON.stringify(okTask.error));
+  assert.equal(okTask.projectId,projA.id);
+  assert.ok(JSON.stringify(f.requests[0]).includes('项目甲导出加汇总页'));
+
+  await f.controller.invoke('project.setCurrent',{id:projB.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+  await f.controller.invoke('agent.confirmResult',{id:okRun.taskId,confirmed:true,expectedAttempt:okTask.attempt});
+  const episode=(await f.controller.snapshot()).memory.entries.find(e=>e.kind==='episode'&&e.source?.id===okRun.taskId);
+  assert.equal(episode.projectId,projA.id);
+  await f.controller.invoke('memory.confirm',{id:episode.id,expectedRevision:episode.revision});
+  assert.ok(!(await f.controller.invoke('memory.preview',{query:'任务',siteIds:[f.site.id],includeEpisodes:true})).entries.some(e=>e.id===episode.id));
+  await f.controller.invoke('project.setCurrent',{id:projA.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+  assert.ok((await f.controller.invoke('memory.preview',{query:'任务',siteIds:[f.site.id],includeEpisodes:true})).entries.some(e=>e.id===episode.id));
+
+  // 删除项目甲记录后，关联记忆仍在 snapshot 可管理但不再被检索或外发
+  await f.controller.invoke('project.remove',{id:projA.id,expectedRevision:(await f.controller.snapshot()).projects.revision});
+  assert.ok((await f.controller.snapshot()).memory.entries.some(e=>e.id===memA.id));
+  assert.ok(!(await f.controller.invoke('memory.preview',{query:'导出',siteIds:[f.site.id],includeEpisodes:true})).entries.some(e=>e.id===memA.id));
+  await assert.rejects(start(f,{taskText:true,pageContent:true,memory:true,memoryIds:[memA.id]}),/MEMORY_SELECTION_INVALID|MEMORY_SELECTION_CHANGED/);
+
+  // 请求间当前项目被外部篡改：任务因 AGENT_CONTEXT_CHANGED 停止
+  let currentProjectId=null,projectSwitched=false;
+  const f2=await prepared(t,{onRequest:async({turn,dataDir})=>{
+    if(turn!==1||!currentProjectId||projectSwitched)return;
+    const otherProj=createProjectStore({dataDir,identity:mockIdentity});
+    const view=await otherProj.snapshot();
+    if(view.currentId===currentProjectId){
+      await otherProj.setCurrent({id:null,expectedRevision:view.revision});
+      projectSwitched=true;
+    }
+  }});
+  const proj2=await f2.controller.invoke('project.importFolder',{root:rootA,name:'项目甲'});
+  currentProjectId=proj2.id;
+  const mem2=await f2.controller.invoke('memory.save',{kind:'preference',title:'项目甲格式',content:'项目甲导出加汇总页',siteIds:[],projectId:proj2.id});
+  const tamperedRun=await start(f2,{taskText:true,pageContent:true,memory:true,memoryIds:[mem2.id]});
+  await f2.controller.waitForIdle();
+  assert.equal(projectSwitched,true);
+  const tamperedTask=(await f2.controller.snapshot()).agentTasks.find(entry=>entry.id===tamperedRun.taskId);
+  assert.equal(tamperedTask.status,'failed');
+  assert.equal(tamperedTask.error.code,'AGENT_CONTEXT_CHANGED');
 });
