@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, mkdtemp } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
-import { ipcMain } from 'electron';
+import { ipcMain, globalShortcut, screen } from 'electron';
 import { createController, safeError } from '../src/controller.mjs';
 import { attachPet } from '../src/pet/desktop.mjs';
 import { createTrustTable } from '../src/core/trusted-windows.mjs';
@@ -93,7 +93,45 @@ export async function runPetSmoke({BrowserWindow,cryptoAdapter,systems,dataDir})
     assert.equal(trusted.size,1,'详情面板在可信窗口表内');
     panel.destroy();await sleep(50);
     assert.equal(trusted.size,0,'面板关闭后从可信窗口表注销');
-    console.log('PASS 宠物：透明置顶窗、独立窄桥、白名单拒绝与同意校验、详情面板按需召唤并复用全量通道、关键节点才开口。');
+
+    // 快捷键与可见性：托盘与快捷键走同一条切换路径；用户手动隐藏优先。
+    const hotkey=pet.hotkey();
+    assert.ok(hotkey===null||hotkey==='CommandOrControl+Alt+P','快捷键要么注册成功要么明确为空');
+    if(hotkey)assert.equal(globalShortcut.isRegistered(hotkey),true,'快捷键已注册');
+    assert.equal(pet.toggle(),false,'手动隐藏');
+    assert.equal(win.isVisible(),false);
+    assert.deepEqual(pet.state(),{visible:false,userHidden:true,autoHidden:false});
+    assert.equal(pet.toggle(),true,'手动显示');
+    assert.equal(win.isVisible(),true);
+
+    // 显示器变化兜底：窗口被挪到屏幕外时拉回可见工作区，已在里面则不动。
+    win.setBounds({x:-4000,y:-4000,width:340,height:420});
+    assert.equal(pet.keepInView(),true,'越界时必须拉回');
+    const area=screen.getDisplayMatching(win.getBounds()).workArea;
+    const bounds=win.getBounds();
+    assert.ok(bounds.x>=area.x&&bounds.y>=area.y&&bounds.x+bounds.width<=area.x+area.width&&bounds.y+bounds.height<=area.y+area.height,'宠物必须落在可见工作区内');
+    assert.equal(pet.keepInView(),false,'已在工作区内则不再移动');
+
+    // 全屏自动隐藏接缝：注入假探测（盖满所有屏幕的矩形），验证隐藏、恢复与用户优先。
+    await pet.close();pet=null;
+    let covered=false;
+    const probe=async()=>covered?screen.getAllDisplays().map(display=>display.bounds):[];
+    pet=await attachPet({controller,safeError,onOpenPanel:openPanel,tray:false,hotkey:null,fullscreenProbe:probe,pollMs:50});
+    const win2=pet.window();
+    const waitVisible=async(expected,label)=>{for(let i=0;i<120;i++){if(win2.isVisible()===expected)return;await sleep(50);}throw new Error(`UI_CONDITION_TIMEOUT: ${label}`);};
+    await waitVisible(true,'第二只宠物显示');
+    covered=true;
+    await waitVisible(false,'全屏时自动隐藏');
+    assert.equal(pet.state().autoHidden,true);
+    assert.equal(pet.toggle(),true,'全屏期间用户手动显示优先');
+    await sleep(250);
+    assert.equal(win2.isVisible(),true,'手动显示后这一轮全屏不得再次自动隐藏');
+    covered=false;await sleep(250);
+    covered=true;
+    await waitVisible(false,'全屏结束后再次命中应重新隐藏');
+    covered=false;
+    await waitVisible(true,'全屏结束自动恢复');
+    console.log('PASS 宠物：透明置顶窗、独立窄桥、白名单拒绝与同意校验、详情面板按需召唤并复用全量通道、关键节点才开口、快捷键与手动隐藏优先、越界拉回工作区、全屏自动隐藏接缝。');
   } finally {
     ipcMain.removeHandler('workbench:invoke');
     await pet?.close();

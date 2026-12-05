@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
 import { petRequest, PET_REQUESTS } from '../src/pet/channel.mjs';
 import { createTrustTable } from '../src/core/trusted-windows.mjs';
+import { coversDisplay, isDisplayCovered, clampToWorkArea, shouldShow, createPresenceWatch } from '../src/pet/presence.mjs';
 
 const panelUrl = pathToFileURL(join(process.cwd(), 'src', 'ui', 'index.html')).href;
 
@@ -117,4 +118,69 @@ test('宠物通道：同意项必须显式给出，开始任务要求合法站�
   assert.deepEqual(petRequest('agent.resume', { id: 't1', consent: { taskText: true, pageContent: true } }).payload, { id: 't1', consent: { taskText: true, pageContent: true } });
   assert.deepEqual(petRequest('agent.confirmResult', { id: 't1', confirmed: false, expectedAttempt: 2 }).payload, { id: 't1', confirmed: false, expectedAttempt: 2 });
   assert.throws(() => petRequest('agent.start', 'not-an-object'), error => error.code === 'AGENT_CONFIG_INVALID');
+});
+
+const screenBounds = { x: 0, y: 0, width: 1920, height: 1080 };
+
+test('在场判定：只有盖满整块屏幕才算全屏', () => {
+  assert.equal(coversDisplay({ x: 0, y: 0, width: 1920, height: 1080 }, screenBounds), true);
+  assert.equal(coversDisplay({ x: -8, y: -8, width: 1936, height: 1096 }, screenBounds), true, '无边框全屏常比屏幕略大');
+  assert.equal(coversDisplay({ x: 0, y: 0, width: 1920, height: 1032 }, screenBounds), false, '最大化窗口留着任务栏，不算全屏');
+  assert.equal(coversDisplay({ x: 200, y: 100, width: 1920, height: 1080 }, screenBounds), false, '偏移出去不算');
+  assert.equal(coversDisplay({ x: 0, y: 0, width: 0, height: 1080 }, screenBounds), false);
+  for (const bad of [null, undefined, 'x', 7, {}, { x: Number.NaN, y: 0, width: 1, height: 1 }]) assert.equal(coversDisplay(bad, screenBounds), false);
+  assert.equal(coversDisplay(screenBounds, null), false);
+  assert.equal(isDisplayCovered([{ x: 0, y: 0, width: 100, height: 100 }, { x: 0, y: 0, width: 1920, height: 1080 }], screenBounds), true);
+  assert.equal(isDisplayCovered([{ x: 0, y: 0, width: 100, height: 100 }], screenBounds), false);
+  assert.equal(isDisplayCovered(null, screenBounds), false);
+  assert.equal(isDisplayCovered('nope', screenBounds), false);
+});
+
+test('在场判定：窗口越界时拉回工作区，尺寸尽量不动', () => {
+  const area = { x: 0, y: 0, width: 1920, height: 1032 };
+  assert.deepEqual(clampToWorkArea({ x: 100, y: 100, width: 340, height: 420 }, area), { x: 100, y: 100, width: 340, height: 420 }, '本来就在里面不动');
+  assert.deepEqual(clampToWorkArea({ x: 5000, y: 5000, width: 340, height: 420 }, area), { x: 1580, y: 612, width: 340, height: 420 });
+  assert.deepEqual(clampToWorkArea({ x: -900, y: -400, width: 340, height: 420 }, area), { x: 0, y: 0, width: 340, height: 420 });
+  assert.deepEqual(clampToWorkArea({ x: 10, y: 10, width: 4000, height: 4000 }, area), { x: 0, y: 0, width: 1920, height: 1032 }, '比工作区还大就缩到工作区');
+  const box = { x: 1, y: 2, width: 3, height: 4 };
+  assert.equal(clampToWorkArea(box, null), box);
+  assert.equal(clampToWorkArea(box, 'nope'), box);
+});
+
+test('在场判定：用户手动隐藏优先于自动隐藏', () => {
+  assert.equal(shouldShow(), true);
+  assert.equal(shouldShow({}), true);
+  assert.equal(shouldShow({ userHidden: true }), false);
+  assert.equal(shouldShow({ autoHidden: true }), false);
+  assert.equal(shouldShow({ userHidden: true, autoHidden: true }), false);
+});
+
+test('在场判定：连续命中才隐藏，落空即恢复，探测不可用一律不隐藏', async () => {
+  const changes = [];
+  let covered = false;
+  const watch = createPresenceWatch({ probe: async () => (covered ? [screenBounds] : []), getBounds: () => screenBounds, confirmations: 2, onChange: value => changes.push(value) });
+  assert.equal(await watch.sample(), false, '没全屏时保持显示');
+  covered = true;
+  assert.equal(await watch.sample(), false, '第一次命中不隐藏');
+  assert.equal(await watch.sample(), true, '第二次命中才隐藏');
+  assert.equal(await watch.sample(), true, '持续命中保持隐藏');
+  covered = false;
+  assert.equal(await watch.sample(), false, '一次落空立即恢复');
+  assert.deepEqual(changes, [true, false], '状态没变不重复通知');
+  assert.deepEqual(watch.state(), { autoHidden: false, hits: 0 });
+
+  const single = createPresenceWatch({ probe: async () => [screenBounds], getBounds: () => screenBounds, confirmations: 1 });
+  assert.equal(await single.sample(), true, 'confirmations=1 时首次命中即隐藏');
+
+  const broken = createPresenceWatch({ probe: async () => { throw new Error('探测不可用'); }, getBounds: () => screenBounds, confirmations: 1, onChange: value => changes.push(value) });
+  assert.equal(await broken.sample(), false, '探测抛错按没全屏处理');
+  const garbage = createPresenceWatch({ probe: async () => 'nope', getBounds: () => screenBounds, confirmations: 1 });
+  assert.equal(await garbage.sample(), false, '探测返回非数组按没全屏处理');
+  const noBounds = createPresenceWatch({ probe: async () => [screenBounds], getBounds: () => { throw new Error('拿不到屏幕'); }, confirmations: 1 });
+  assert.equal(await noBounds.sample(), false, '拿不到屏幕范围时也不隐藏');
+  const missing = createPresenceWatch({ probe: null, getBounds: () => screenBounds, confirmations: 1 });
+  assert.equal(await missing.sample(), false, '没有探测能力时不做任何事');
+  missing.start();
+  missing.stop();
+  assert.deepEqual(changes, [true, false], '异常路径不得触发通知');
 });

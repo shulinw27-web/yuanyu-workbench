@@ -184,3 +184,14 @@ UI负责界面文件 src/ui/*；不直接访问Node和文件系统。凭据表�
 - 状态下发 `pet:update{pet,sites}`：`pet` 为归约结果（`mood` 取 idle/think/work/ask/done/oops、`line`、`signature`、`actions`，可选 `review{taskId,attempt}` / `cancelId`），`sites` 仅 `{id,label}`；全量快照、凭据、运行记录不出宠物窗。优先级：等待处理 > 执行中 > 启动规划 > 没走通 > 已完成 > 空闲。
 - 交互约定：同一签名不重复开口（只在关键节点说话），空闲台词 6 秒后自动收起；“核对通过 / 有问题”即 `agent.confirmResult` 的 `confirmed:true/false`；`details` 只召唤面板，证据不在宠物窗展示；传统月报由面板启动与取消，宠物只旁观。
 - 内核契约不变：工具表、审批、预算、验证器、运行记录零改动。
+
+## 桌面宠物在场与可见性（M12 收尾，2026-12-05）
+
+- 可见性只有两个来源：`userHidden`（用户手动隐藏，托盘或快捷键）与 `autoHidden`（全屏探测命中）；`shouldShow` 规定两者都不成立才显示，用户手动隐藏优先。
+- 快捷键：默认 `CommandOrControl+Alt+P`，`globalShortcut.register` 返回假或抛错时 `hotkey()` 为 `null`，托盘菜单不显示提示；`close()` 注销。托盘“显示 / 隐藏宠物”与快捷键走同一个 `toggle()`。
+- 工作区约束：`clampToWorkArea` 只在越界时平移，尺寸尽量不动；`display-metrics-changed` / `display-added` / `display-removed` 触发 `keepInView()`，已在区内则不移动。
+- 全屏自动隐藏是可选接缝：`attachPet({ fullscreenProbe })` 未提供探测函数时完全不启用，宠物照常常驻。探测函数返回顶层窗口矩形数组，`coversDisplay` 只认“盖满整块屏幕 `bounds`”（容差 2 像素；最大化窗口只盖工作区、留着任务栏，不算全屏）。
+- 防抖与兜底：连续 `confirmations`（默认 2）次命中才隐藏，一次落空立即恢复；探测抛错、返回非数组或拿不到屏幕范围一律按“没全屏”处理——宁可多显示，也不让宠物莫名其妙消失。
+- 用户优先：全屏期间用户手动显示后置 `autoMuted`，这一轮全屏不再自动隐藏；探测转为未命中时清除该标记。
+- 判定与防抖都在 `src/pet/presence.mjs`，不碰 Electron；窗口、快捷键、托盘与监听器清理都在 `src/pet/desktop.mjs`。
+- 内核契约不变：工具表、审批、预算、验证器、运行记录零改动。
